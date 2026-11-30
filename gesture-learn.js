@@ -91,6 +91,11 @@ export function extractFeatures(lm) {
 /* ============================================================
    二、记忆库（localStorage 持久化）
    ============================================================ */
+function validSample(s) {
+  return s && CLASS_KEYS.includes(s.label) && Array.isArray(s.f)
+    && s.f.length === FEAT_DIM && s.f.every(Number.isFinite);
+}
+
 export const dataset = {
   samples: [],
 
@@ -98,21 +103,22 @@ export const dataset = {
     try {
       const raw = localStorage.getItem(LS_DATA);
       const parsed = raw ? JSON.parse(raw) : [];
-      this.samples = Array.isArray(parsed) ? parsed.filter(s => s && Array.isArray(s.f) && s.f.length === FEAT_DIM && KEY_INDEX[s.label] !== undefined) : [];
+      this.samples = Array.isArray(parsed) ? parsed.filter(validSample) : [];
     } catch (e) { this.samples = []; }
     return this.samples;
   },
   save() {
-    try { localStorage.setItem(LS_DATA, JSON.stringify(this.samples)); }
-    catch (e) { console.warn("[learn] 记忆库保存失败", e); }
+    localStorage.setItem(LS_DATA, JSON.stringify(this.samples));
   },
   add(features, label) {
-    if (!features || KEY_INDEX[label] === undefined) return false;
-    this.samples.push({ f: Array.from(features), label, t: Date.now() });
-    this.save();
+    const sample = { f: features && Array.from(features), label, t: Date.now() };
+    if (!validSample(sample)) return false;
+    this.samples.push(sample);
+    try { this.save(); }
+    catch { this.samples.pop(); return false; }
     return true;
   },
-  clear() { this.samples = []; this.save(); },
+  clear() { localStorage.removeItem(LS_DATA); this.samples = []; },
   counts() {
     const c = Object.fromEntries(CLASS_KEYS.map(k => [k, 0]));
     for (const s of this.samples) c[s.label]++;
@@ -127,14 +133,13 @@ export const dataset = {
       const obj = JSON.parse(text);
       const arr = Array.isArray(obj) ? obj : obj.samples;
       if (!Array.isArray(arr)) throw new Error("格式不对");
-      let n = 0;
-      for (const s of arr) {
-        if (s && Array.isArray(s.f) && s.f.length === FEAT_DIM && KEY_INDEX[s.label] !== undefined) {
-          this.samples.push({ f: s.f, label: s.label, t: s.t || Date.now() }); n++;
-        }
-      }
-      this.save();
-      return n;
+      const incoming = arr.filter(validSample);
+      if (!incoming.length) throw new Error("没有有效的手势样本");
+      const before = this.samples;
+      this.samples = before.concat(incoming.map(s => ({ f: s.f, label: s.label, t: s.t || Date.now() })));
+      try { this.save(); }
+      catch { this.samples = before; throw new Error("无法保存到本地，请检查浏览器存储空间"); }
+      return incoming.length;
     } catch (e) { throw new Error("导入失败：" + e.message); }
   },
 };
@@ -156,6 +161,8 @@ function predictKNN(features, k = 7) {
   const near = new Array(S.length);
   for (let i = 0; i < S.length; i++) near[i] = { s: S[i], d: euclid(features, S[i].f) };
   near.sort((a, b) => a.d - b.d);
+  // 票数占比只能比较已知类别，只有一类时尤其容易把陌生手型认成它。
+  if (near[0].d / Math.sqrt(FEAT_DIM) > 0.28) return null;
   const top = near.slice(0, kk);
 
   const scores = Object.fromEntries(CLASS_KEYS.map(k2 => [k2, 0]));
@@ -306,7 +313,7 @@ function loadNN() {
 /* ============================================================
    五、配置 + 统一预测入口
    ============================================================ */
-export const config = { engine: "knn", takeover: false, captureLabel: "point", continuous: false, showPanel: true, previewMode: false };
+export const config = { engine: "knn", takeover: false, captureLabel: "point", continuous: false, showPanel: false, previewMode: false };
 function loadCfg() {
   try { Object.assign(config, JSON.parse(localStorage.getItem(LS_CFG) || "{}")); } catch (e) {}
 }
@@ -314,7 +321,6 @@ function saveCfg() { try { localStorage.setItem(LS_CFG, JSON.stringify(config));
 
 let lastPrediction = null;
 let lastFeatures = null;
-let mlOkPrev = false;      // ML 侧 OK 边沿检测（接管模式下触发文案）
 
 // —— 切换手势时的「接管保持」：低置信度过渡帧不立刻退回规则层 ——
 let takeoverHold = "";     // 最近一次稳定接管的类别
@@ -326,8 +332,7 @@ const TAKEOVER_HOLD_MS = 260; // 过渡帧保持时长：这段时间内即使�
 export function recognize(landmarks) {
   lastFeatures = extractFeatures(landmarks);
   if (!lastFeatures) {
-    lastPrediction = null; gesture.mlLabel = ""; gesture.mlConfidence = 0;
-    mlOkPrev = false;
+    resetRecognition();
     return null;
   }
   const pred = config.engine === "nn" && nn ? predictNN(lastFeatures) : predictKNN(lastFeatures);
@@ -342,7 +347,6 @@ export function recognize(landmarks) {
 export function resetRecognition() {
   lastPrediction = null;
   lastFeatures = null;
-  mlOkPrev = false;
   takeoverHold = "";
   takeoverHoldAt = 0;
   gesture.mlLabel = "";
@@ -355,7 +359,7 @@ export function capture(label, features) {
   const f = features || lastFeatures;
   if (!f) return { ok: false, msg: "画面里还没有手" };
   const ok = dataset.add(f, label);
-  return ok ? { ok: true, msg: `已记住「${CLASSES.find(c => c.key === label)?.name || label}」· 共 ${dataset.size} 条` } : { ok: false, msg: "保存失败" };
+  return ok ? { ok: true, msg: `已记住「${CLASSES.find(c => c.key === label)?.name || label}」· 共 ${dataset.size} 条` } : { ok: false, msg: "样本未保存，请检查浏览器存储空间" };
 }
 export function getLastPrediction() { return lastPrediction; }
 export function getLastFeatures() { return lastFeatures; }
@@ -368,10 +372,9 @@ export function applyTakeover() {
   // 注意：纯预览模式只收起面板，不暂停接管——否则树会退回规则判定，「效果」就不对了
   if (!config.takeover) {
     takeoverHold = "";
-    mlOkPrev = false;
     return;
   }
-  if (!lastPrediction) { mlOkPrev = false; return; }
+  if (!lastPrediction) { takeoverHold = ""; return; }
 
   const t = performance.now();
   const conf = lastPrediction.confidence;
@@ -388,7 +391,6 @@ export function applyTakeover() {
   } else {
     // 长时间低置信度：交还规则层
     takeoverHold = "";
-    mlOkPrev = false;
     return;
   }
 
@@ -399,11 +401,11 @@ export function applyTakeover() {
   if (L === "fist") gesture.openness = 0.12;
   else if (L === "open") gesture.openness = 0.92;
   gesture.mode = gesture.ok ? "ok" : gesture.point ? "point"
-    : gesture.pinch ? "pinch" : L === "fist" ? "fist" : L === "open" ? "open" : gesture.mode;
-  // ML 识别到 OK 的上升沿 → 递增 okPulse，复用现有文案触发链
-  const mlOkNow = L === "ok";
-  if (mlOkNow && !mlOkPrev) gesture.okPulse++;
-  mlOkPrev = mlOkNow;
+    : gesture.pinch ? "pinch" : gesture.spinActive ? "spin" : L === "none" ? "idle" : L;
+  if (gesture.ok || gesture.point || gesture.pinch) {
+    gesture.spin = 0;
+    gesture.spinActive = false;
+  }
 }
 
 /* ============================================================
@@ -423,6 +425,8 @@ function syncPreviewBtn() {
 export function initTrainer() {
   if (ui) return ui;
   dataset.load(); loadNN(); loadCfg();
+  config.continuous = false;
+  if (!nn && config.engine === "nn") config.engine = "knn";
 
   const wrap = document.createElement("div");
   wrap.className = "trainer";
@@ -554,13 +558,13 @@ export function initTrainer() {
     setStatus(config.continuous ? `连续采集中 → 当前类别「${CLASSES.find(c => c.key === config.captureLabel)?.name}」` : "连续采集已停止");
   });
   ui.train.addEventListener("click", async () => {
-    ui.train.disabled = true; ui.train.textContent = "训练中…";
+    ui.train.disabled = ui.clear.disabled = true; ui.train.textContent = "训练中…";
     try {
       const r = await trainNN((p, loss) => setStatus(`训练中 ${Math.round(p * 100)}% · loss ${loss.toFixed(3)}`));
       config.engine = "nn"; ui.engine.value = "nn"; ui.engineLabel.textContent = "神经网络"; saveCfg();
       setStatus(`训练完成：${r.samples} 条 / ${r.epochs} 轮，已切到神经网络`);
     } catch (e) { setStatus(e.message); }
-    ui.train.disabled = false; ui.train.textContent = "训练模型";
+    ui.train.disabled = ui.clear.disabled = false; ui.train.textContent = "训练模型";
   });
   ui.export.addEventListener("click", () => {
     const blob = new Blob([dataset.toJSON()], { type: "application/json" });
@@ -581,7 +585,13 @@ export function initTrainer() {
   });
   ui.clear.addEventListener("click", () => {
     if (!confirm("确定清空全部手势记忆？此操作不可撤销。")) return;
-    dataset.clear(); nn = null; try { localStorage.removeItem(LS_NN); } catch (e) {}
+    try { dataset.clear(); localStorage.removeItem(LS_NN); }
+    catch { setStatus("无法清空本地存储，请检查浏览器权限"); return; }
+    nn = null;
+    resetRecognition();
+    config.engine = "knn"; ui.engine.value = "knn"; ui.engineLabel.textContent = "k-NN";
+    if (config.continuous) ui.continuous.click();
+    saveCfg();
     refreshCounts(); setStatus("记忆库已清空");
   });
   ui.reset.addEventListener("click", () => {
@@ -596,10 +606,10 @@ export function initTrainer() {
     setStatus(on ? "净屏观赏：所有提示已隐藏，树仍随手而动" : "已退出净屏观赏");
   });
 
-  // 数字键 1-6 采集；按住 Shift+数字切换连续采集类别
+  // 面板开启时，数字键 1–6 选择类别并采集一帧
   window.addEventListener("keydown", (e) => {
     if (e.target && /input|textarea|select/i.test(e.target.tagName)) return;
-    if (config.previewMode) return;  // 纯预览模式：不抢数字键，避免误采集
+    if (config.previewMode || ui.wrap.classList.contains("is-hidden") || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     const n = parseInt(e.key, 10);
     if (n >= 1 && n <= CLASSES.length) {
       config.captureLabel = CLASSES[n - 1].key;
@@ -621,7 +631,7 @@ function doCapture(label) {
   config.captureLabel = label;
   const r = capture(label);
   setStatus(r.msg);
-  if (r.ok) refreshCounts();
+  refreshCounts();
 }
 
 function setStatus(text) { if (ui) ui.status.textContent = text; }
@@ -647,7 +657,10 @@ export function updateTrainer(nowT) {
   // 连续采集：独立节流，与 HUD 刷新解耦
   if (config.continuous && lastFeatures && nowT - lastCaptureAt > 90) {
     lastCaptureAt = nowT;
-    dataset.add(lastFeatures, config.captureLabel);
+    if (!dataset.add(lastFeatures, config.captureLabel)) {
+      ui.continuous.click();
+      setStatus("本地保存失败，连续采集已暂停。可先导出样本备份");
+    }
     refreshCounts();
   }
   // HUD 只做极轻节流（跟随视频帧，几乎无感）
@@ -656,7 +669,8 @@ export function updateTrainer(nowT) {
 
   const pred = lastPrediction;
   if (!pred) {
-    ui.predName.textContent = gesture.handPresent ? "识别中…" : "等待手势";
+    const ruleName = CLASSES.find(c => c.key === gesture.mode)?.name || (gesture.spinActive ? "旋掌" : "其他");
+    ui.predName.textContent = gesture.handPresent ? ruleName + "（规则）" : "等待手势";
     ui.predConf.textContent = "—";
     for (const k of CLASS_KEYS) { ui.barEls[k].fill.style.width = "0%"; ui.barEls[k].val.textContent = "0"; }
     return;
@@ -701,7 +715,6 @@ export function setPreviewMode(on) {
   initTrainer();
   config.previewMode = !!on;
   saveCfg();
-  resetRecognition();
   const exp = document.getElementById("experience");
   if (exp) exp.classList.toggle("is-cinema", config.previewMode);
   if (config.previewMode && ui) ui.wrap.classList.add("is-hidden");

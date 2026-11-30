@@ -15,12 +15,13 @@ const MIME = {
   ".jpeg": "image/jpeg",
   ".gif": "image/gif",
   ".webp": "image/webp",
+  ".avif": "image/avif",
   ".bmp": "image/bmp",
   ".wasm": "application/wasm",
   ".task": "application/octet-stream",
   ".tgz": "application/gzip",
 };
-const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"]);
+const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif"]);
 
 /** 扫描根目录里的图片，作为「自动上树」的照片列表 */
 function scanRootPhotos() {
@@ -29,7 +30,7 @@ function scanRootPhotos() {
   try { names = fs.readdirSync(ROOT); } catch (e) { console.error("扫描目录失败", e); return out; }
   for (const name of names) {
     const ext = path.extname(name).toLowerCase();
-    if (!IMAGE_EXT.has(ext)) continue;
+    if (name.toLowerCase() === "preview.png" || !IMAGE_EXT.has(ext)) continue;
     const abs = path.join(ROOT, name);
     try {
       const st = fs.statSync(abs);

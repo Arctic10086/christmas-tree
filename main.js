@@ -446,6 +446,19 @@ export function removePhoto(id) {
   }
   bus.emit("photo:removed", id);
 }
+export function pickPhoto(clientX, clientY) {
+  if (!booted) return null;
+  const bounds = renderer.domElement.getBoundingClientRect();
+  const cursor = new THREE.Vector2(
+    2 * (clientX - bounds.left) / bounds.width - 1,
+    1 - 2 * (clientY - bounds.top) / bounds.height
+  );
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(cursor, camera);
+  const [hit] = ray.intersectObjects(photoObjects.map(photo => photo.plane), false);
+  return hit && photos.find(rec => rec._obj.plane === hit.object);
+}
+
 export function getScreenPhotos() {
   if (!booted) return [];
   treeRoot.updateMatrixWorld(true);

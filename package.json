@@ -1,6 +1,6 @@
 {
   "name": "a-christmas-wish",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Three.js 实时手势交互粒子圣诞树，支持摄像头手势、照片上树、手势训练，完全离线可用",
   "license": "MIT",
   "private": false,

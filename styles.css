@@ -2458,6 +2458,9 @@ textarea:focus {
 /* 名字：默认大字号，长文本由 JS 用 --name-size / --name-align 动态调整 */
 .dedication__name {
   --name-size: 40px;
+  white-space: pre-wrap;
+  max-height: 24vh;
+  overflow-y: auto;
   display: inline-block;
   max-width: 100%;
   overflow-wrap: anywhere;
@@ -2894,6 +2897,8 @@ textarea:focus {
    root 加 .is-cinema：隐藏一切手势提示 / 教学图标 / 控件，
    只留下圣诞树、心愿文案与题字本身。
    ============================================================ */
+#experience.is-cinema #trail-canvas,
+#experience.is-cinema #gesture-debug,
 #experience.is-cinema .topbar,
 #experience.is-cinema .gesture-pill,
 #experience.is-cinema .move-hint,
